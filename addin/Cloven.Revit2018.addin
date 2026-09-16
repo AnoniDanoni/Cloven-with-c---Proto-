@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>Cloven Exporters</Name>
+    <Assembly>%APPDATA%\Autodesk\Revit\Addins\2018\Cloven\Cloven.Revit2018.dll</Assembly>
+    <AddInId>7FCD8F12-9242-4E73-8B1E-1B5D7ED99E91</AddInId>
+    <FullClassName>Cloven.Revit.App</FullClassName>
+    <VendorId>NEXUS</VendorId>
+    <VendorDescription>NEXUS</VendorDescription>
+  </AddIn>
+</RevitAddIns>
