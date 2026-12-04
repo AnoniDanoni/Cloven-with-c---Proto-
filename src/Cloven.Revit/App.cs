@@ -9,6 +9,8 @@ namespace Cloven.Revit
 {
     public class App : IExternalApplication
     {
+        private AtlasBridge atlas;
+
         public Result OnStartup(UIControlledApplication app)
         {
             try
@@ -34,6 +36,7 @@ namespace Cloven.Revit
                     ToolTip = "Abre varios arquivos desanexados, descarta os worksets e salva copias na pasta escolhida."
                 });
 
+                atlas = new AtlasBridge(app.ControlledApplication.VersionNumber);
                 return Result.Succeeded;
             }
             catch (Exception ex)
@@ -45,6 +48,7 @@ namespace Cloven.Revit
 
         public Result OnShutdown(UIControlledApplication app)
         {
+            if (atlas != null) atlas.Dispose();
             return Result.Succeeded;
         }
 

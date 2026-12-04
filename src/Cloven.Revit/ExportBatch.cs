@@ -28,36 +28,72 @@ namespace Cloven.Revit
             int ok = 0, fail = 0;
             foreach (string file in files)
             {
-                Document doc = OpenDocument(app, file);
-                if (doc == null)
+                foreach (ExportResult r in RunFile(app, file, outFolder, kind, mode))
                 {
-                    fail++;
-                    report.AppendLine("[ERRO] " + file + " | nao foi possivel abrir");
-                    continue;
-                }
-
-                try
-                {
-                    List<ExportResult> results = Export(doc, file, outFolder, kind, mode);
-                    foreach (ExportResult r in results)
-                    {
-                        if (r.Success) ok++; else fail++;
-                        report.AppendLine((r.Success ? "[OK] " : "[ERRO] ") + doc.Title + " | " + r.Name + " | " + r.Message);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    fail++;
-                    report.AppendLine("[ERRO] " + doc.Title + " | " + ex.Message);
-                }
-                finally
-                {
-                    CloseDocument(doc);
+                    if (r.Success) ok++; else fail++;
+                    report.AppendLine((r.Success ? "[OK] " : "[ERRO] ") + file + " | " + r.Name + " | " + r.Message);
                 }
             }
 
             TaskDialog.Show("Cloven Export", "Concluido.\nSucessos: " + ok + "\nFalhas: " + fail + "\n\n" + TrimReport(report.ToString()));
             return Result.Succeeded;
+        }
+
+        private static List<ExportResult> RunFile(Autodesk.Revit.ApplicationServices.Application app,
+            string file, string folder, ExportKind kind, ViewMode mode)
+        {
+            Document doc = null;
+            try
+            {
+                if (!File.Exists(file)) return One(file, false, "arquivo nao encontrado");
+                string extension = Path.GetExtension(file);
+                if (!extension.Equals(".rvt", StringComparison.OrdinalIgnoreCase) &&
+                    !extension.Equals(".rfa", StringComparison.OrdinalIgnoreCase))
+                    return One(file, false, "entrada nao suportada pelo Cloven; use RVT/RFA");
+                foreach (Document opened in app.Documents)
+                    if (string.Equals(opened.PathName, file, StringComparison.OrdinalIgnoreCase))
+                        return One(file, false, "arquivo ja aberto no Revit; feche o modelo antes de processar");
+                Directory.CreateDirectory(folder);
+                doc = OpenDocument(app, file);
+                if (doc == null) return One(file, false, "nao foi possivel abrir; confira a versao e o acesso ao modelo");
+                return Export(doc, file, folder, kind, mode);
+            }
+            catch (Exception ex) { return One(file, false, ex.Message); }
+            finally { if (doc != null) CloseDocument(doc); }
+        }
+
+        internal static AtlasResult RunAtlasJob(Autodesk.Revit.ApplicationServices.Application app,
+            AtlasJob job, HashSet<string> destinations)
+        {
+            if (job == null || !Path.IsPathRooted(job.file) || !Path.IsPathRooted(job.folder))
+                return new AtlasResult { success = false, message = "caminhos invalidos" };
+            ExportKind kind;
+            switch ((job.format ?? "").ToLowerInvariant())
+            {
+                case "nwc": kind = ExportKind.Nwc; break;
+                case "dwg": kind = ExportKind.Dwg; break;
+                case "ifc": case "ifc2x3": kind = ExportKind.Ifc2x3; break;
+                case "ifc4": kind = ExportKind.Ifc4; break;
+                case "rvt": kind = ExportKind.Rvt; break;
+                default: return new AtlasResult { success = false, message = "formato nao suportado: " + job.format };
+            }
+            string extension = kind == ExportKind.Ifc2x3 || kind == ExportKind.Ifc4 ? "ifc" : job.format;
+            string name = kind == ExportKind.Rvt ? Path.GetFileName(job.file) : SafeName(BaseName(job.file)) + "." + extension;
+            string destination = Path.GetFullPath(Path.Combine(job.folder, name));
+            if (string.Equals(Path.GetFullPath(job.file), destination, StringComparison.OrdinalIgnoreCase))
+                return new AtlasResult { success = false, message = "o destino coincide com o arquivo de entrada" };
+            if (!destinations.Add(destination))
+                return new AtlasResult { success = false, message = "outro arquivo do lote usa o mesmo destino: " + destination };
+            DateTime previous = File.Exists(destination) ? File.GetLastWriteTimeUtc(destination) : DateTime.MinValue;
+            List<ExportResult> exported = RunFile(app, job.file, job.folder, kind, ViewMode.SingleNavisworks);
+            bool success = exported.Count > 0 && exported.All(r => r.Success);
+            string message = string.Join(" | ", exported.Select(r => r.Message).ToArray());
+            if (success && (!File.Exists(destination) || File.GetLastWriteTimeUtc(destination) == previous))
+            {
+                success = false;
+                message = "nao foi confirmada a gravacao da saida: " + destination;
+            }
+            return new AtlasResult { success = success, message = success ? destination : message };
         }
 
         private static List<ExportResult> Export(Document doc, string file, string outFolder, ExportKind kind, ViewMode mode)
@@ -116,7 +152,7 @@ namespace Cloven.Revit
 
                 bool success = WithLinksHidden(doc, view, () => InvokeExport(doc, export, outFolder, name, opts, view));
                 string expected = Path.Combine(outFolder, name + ".nwc");
-                results.Add(new ExportResult(view.Name, success || File.Exists(expected), File.Exists(expected) ? expected : "export chamado"));
+                results.Add(new ExportResult(view.Name, success && File.Exists(expected), File.Exists(expected) ? expected : "export chamado"));
             }
             return results;
         }
