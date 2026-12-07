@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -18,12 +19,18 @@ namespace Cloven.Revit
         private readonly ExternalEvent externalEvent;
         private readonly Thread listener;
         private readonly string version;
-        private readonly List<AtlasResult> results = new List<AtlasResult>();
+        private readonly Dictionary<string, Batch> batches = new Dictionary<string, Batch>();
+        private readonly Queue<string> batchOrder = new Queue<string>();
         private NamedPipeServerStream pipe;
         private volatile bool stopped;
-        private string batchId;
-        private string state = "idle";
-        private AtlasJob[] jobs;
+        private Batch active;
+
+        private sealed class Batch
+        {
+            public AtlasJob[] Jobs;
+            public string State = "pending";
+            public readonly List<AtlasResult> Results = new List<AtlasResult>();
+        }
 
         public AtlasBridge(string version)
         {
@@ -63,8 +70,11 @@ namespace Cloven.Revit
                             catch (Exception ex) { answer = new { result = "error", message = ex.Message }; }
                             byte[] bytes = Encoding.UTF8.GetBytes(serializer.Serialize(answer) + "\n");
                             var writing = connection.BeginWrite(bytes, 0, bytes.Length, null, null);
-                            if (!writing.AsyncWaitHandle.WaitOne(5000)) continue;
-                            connection.EndWrite(writing);
+                            using (WaitHandle completed = writing.AsyncWaitHandle)
+                            {
+                                if (!completed.WaitOne(5000)) continue;
+                                connection.EndWrite(writing);
+                            }
                         }
                     }
                 }
@@ -86,29 +96,29 @@ namespace Cloven.Revit
             {
                 if (request == null) return Error("Pedido vazio.");
                 if (request.command == "PING")
-                    return new { result = "ok", protocol = 1, version = version, state = state };
+                    return new { result = "ok", protocol = 2, version = version, state = active == null ? "idle" : active.State };
                 if (request.command == "STATUS")
                 {
-                    if (request.id == null || request.id != batchId) return Error("Lote nao encontrado.");
-                    return new { result = "ok", state = state, results = results.ToArray() };
+                    Batch batch;
+                    if (request.id == null || !batches.TryGetValue(request.id, out batch)) return Error("Lote não encontrado.");
+                    var results = request.offset.HasValue
+                        ? batch.Results.Skip(request.offset.Value).Take(100).ToArray()
+                        : batch.Results.ToArray();
+                    return new { result = "ok", state = batch.State, results = results };
                 }
                 if (request.command != "RUN") return Error("Comando desconhecido.");
                 Guid parsed;
                 if (!Guid.TryParseExact(request.id, "N", out parsed)) return Error("Identificador invalido.");
-                if (request.id == batchId) return new { result = "ok" };
-                if (state == "pending" || state == "running") return Error("O Cloven ja esta processando outro lote.");
+                if (batches.ContainsKey(request.id)) return new { result = "ok" };
+                if (active != null && active.State != "done") return Error("O Cloven já está processando outro lote.");
                 if (request.jobs == null || request.jobs.Length == 0 || request.jobs.Length > 5000)
                     return Error("Informe de 1 a 5000 arquivos por lote.");
-                batchId = request.id;
-                jobs = request.jobs;
-                results.Clear();
-                state = "pending";
                 if (externalEvent.Raise() != ExternalEventRequest.Accepted)
-                {
-                    batchId = null;
-                    state = "idle";
-                    return Error("O Revit recusou o comando. Aguarde ficar disponivel e repita.");
-                }
+                    return Error("O Revit recusou o comando. Aguarde ficar disponível e repita.");
+                active = new Batch { Jobs = request.jobs };
+                batches.Add(request.id, active);
+                batchOrder.Enqueue(request.id);
+                if (batchOrder.Count > 8) batches.Remove(batchOrder.Dequeue());
                 return new { result = "ok" };
             }
         }
@@ -120,20 +130,20 @@ namespace Cloven.Revit
 
         public void Execute(UIApplication application)
         {
-            AtlasJob[] batch;
-            lock (sync) { state = "running"; batch = jobs; }
+            Batch batch;
+            lock (sync) { batch = active; batch.State = "running"; }
             try
             {
                 var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (AtlasJob job in batch)
+                foreach (AtlasJob job in batch.Jobs)
                 {
                     AtlasResult result;
                     try { result = ExportBatch.RunAtlasJob(application.Application, job, destinations); }
                     catch (Exception ex) { result = new AtlasResult { success = false, message = ex.Message }; }
-                    lock (sync) { results.Add(result); }
+                    lock (sync) { batch.Results.Add(result); }
                 }
             }
-            finally { lock (sync) { state = "done"; } }
+            finally { lock (sync) { batch.Jobs = null; batch.State = "done"; } }
         }
 
         public string GetName() { return "Cloven - carregar arquivos do ATLAS"; }
@@ -152,6 +162,7 @@ namespace Cloven.Revit
         public string command { get; set; }
         public string id { get; set; }
         public AtlasJob[] jobs { get; set; }
+        public int? offset { get; set; }
     }
 
     public class AtlasJob
@@ -159,6 +170,8 @@ namespace Cloven.Revit
         public string file { get; set; }
         public string folder { get; set; }
         public string format { get; set; }
+        public bool multiple { get; set; }
+        public string name { get; set; }
     }
 
     public class AtlasResult

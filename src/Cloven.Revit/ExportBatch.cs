@@ -40,7 +40,7 @@ namespace Cloven.Revit
         }
 
         private static List<ExportResult> RunFile(Autodesk.Revit.ApplicationServices.Application app,
-            string file, string folder, ExportKind kind, ViewMode mode)
+            string file, string folder, ExportKind kind, ViewMode mode, string atlasName = null)
         {
             Document doc = null;
             try
@@ -56,7 +56,7 @@ namespace Cloven.Revit
                 Directory.CreateDirectory(folder);
                 doc = OpenDocument(app, file);
                 if (doc == null) return One(file, false, "nao foi possivel abrir; confira a versao e o acesso ao modelo");
-                return Export(doc, file, folder, kind, mode);
+                return Export(doc, file, folder, kind, mode, atlasName);
             }
             catch (Exception ex) { return One(file, false, ex.Message); }
             finally { if (doc != null) CloseDocument(doc); }
@@ -77,26 +77,52 @@ namespace Cloven.Revit
                 case "rvt": kind = ExportKind.Rvt; break;
                 default: return new AtlasResult { success = false, message = "formato nao suportado: " + job.format };
             }
-            string extension = kind == ExportKind.Ifc2x3 || kind == ExportKind.Ifc4 ? "ifc" : job.format;
-            string name = kind == ExportKind.Rvt ? Path.GetFileName(job.file) : SafeName(BaseName(job.file)) + "." + extension;
-            string destination = Path.GetFullPath(Path.Combine(job.folder, name));
-            if (string.Equals(Path.GetFullPath(job.file), destination, StringComparison.OrdinalIgnoreCase))
-                return new AtlasResult { success = false, message = "o destino coincide com o arquivo de entrada" };
-            if (!destinations.Add(destination))
-                return new AtlasResult { success = false, message = "outro arquivo do lote usa o mesmo destino: " + destination };
-            DateTime previous = File.Exists(destination) ? File.GetLastWriteTimeUtc(destination) : DateTime.MinValue;
-            List<ExportResult> exported = RunFile(app, job.file, job.folder, kind, ViewMode.SingleNavisworks);
-            bool success = exported.Count > 0 && exported.All(r => r.Success);
-            string message = string.Join(" | ", exported.Select(r => r.Message).ToArray());
-            if (success && (!File.Exists(destination) || File.GetLastWriteTimeUtc(destination) == previous))
+            string name = job.name ?? SafeName(BaseName(job.file));
+            if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return new AtlasResult { success = false, message = "Nome de saída inválido." };
+
+            string source = Path.GetFullPath(job.file);
+            string folder = Path.GetFullPath(job.folder);
+            string staging = Path.Combine(folder, ".cloven-" + Guid.NewGuid().ToString("N"));
+            ViewMode mode = job.multiple && (kind == ExportKind.Nwc || kind == ExportKind.Dwg)
+                ? ViewMode.AllNavis : ViewMode.SingleNavisworks;
+            try
             {
-                success = false;
-                message = "nao foi confirmada a gravacao da saida: " + destination;
+                List<ExportResult> exported = RunFile(app, source, staging, kind, mode, name);
+                var failures = exported.Where(r => !r.Success).Select(r => r.Message).ToArray();
+                if (failures.Length > 0)
+                    return new AtlasResult { success = false, message = string.Join(" | ", failures) };
+
+                string[] files = exported.Select(r => r.OutputPath).ToArray();
+                if (files.Length == 0 || files.Any(file => !File.Exists(file)))
+                    return new AtlasResult { success = false, message = "O Revit não gravou todos os arquivos esperados." };
+                string[] targets = files.Select(file => Path.Combine(folder, Path.GetFileName(file))).ToArray();
+                foreach (string target in targets)
+                {
+                    if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
+                        return new AtlasResult { success = false, message = "O destino coincide com o arquivo de entrada." };
+                    if (destinations.Contains(target))
+                        return new AtlasResult { success = false, message = "Outro arquivo do lote usa o mesmo destino: " + target };
+                }
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    if (kind != ExportKind.Rvt && File.Exists(targets[i]))
+                        File.Replace(files[i], targets[i], null);
+                    else
+                        File.Move(files[i], targets[i]);
+                    destinations.Add(targets[i]);
+                }
+                return new AtlasResult { success = true, message = string.Join(" | ", targets) };
             }
-            return new AtlasResult { success = success, message = success ? destination : message };
+            finally
+            {
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
-        private static List<ExportResult> Export(Document doc, string file, string outFolder, ExportKind kind, ViewMode mode)
+        private static List<ExportResult> Export(Document doc, string file, string outFolder, ExportKind kind, ViewMode mode, string atlasName)
         {
             if (kind == ExportKind.Rvt)
             {
@@ -105,7 +131,7 @@ namespace Cloven.Revit
                     return One(Path.GetFileName(file), false, "destino ja existe; arquivo nao sobrescrito: " + destination);
                 using (var options = new SaveAsOptions { OverwriteExistingFile = false })
                     doc.SaveAs(destination, options);
-                return One(Path.GetFileName(file), true, destination);
+                return One(Path.GetFileName(file), true, destination, destination);
             }
 
             if (doc.IsFamilyDocument && kind != ExportKind.Dwg)
@@ -115,9 +141,22 @@ namespace Cloven.Revit
             if (views.Count == 0)
                 return One("Vista 3D", false, mode == ViewMode.SingleNavisworks ? "Navisworks nao encontrada" : "nenhuma vista com Navis");
 
-            if (kind == ExportKind.Nwc) return ExportNwc(doc, file, outFolder, views);
-            if (kind == ExportKind.Dwg) return ExportDwg(doc, file, outFolder, views);
-            return ExportIfc(doc, file, outFolder, views[0], kind == ExportKind.Ifc4);
+            View3D primary = views.FirstOrDefault(v => v.Name.Equals("Navisworks", StringComparison.OrdinalIgnoreCase))
+                ?? views.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).First();
+            Func<View3D, string> exportName = view => atlasName == null
+                ? ExportName(file, view, views.Count > 1)
+                : atlasName + (view == primary ? "" : "_" + SafeName(view.Name));
+            if (atlasName != null)
+            {
+                if (views.Select(exportName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != views.Count)
+                    return One("Vista 3D", false, "Os nomes das vistas geram o mesmo arquivo de saída.");
+                // Publique a saída que o ATLAS verifica só depois das demais vistas.
+                views = views.OrderBy(view => view == primary).ToList();
+            }
+
+            if (kind == ExportKind.Nwc) return ExportNwc(doc, outFolder, views, exportName);
+            if (kind == ExportKind.Dwg) return ExportDwg(doc, outFolder, views, exportName, atlasName != null);
+            return ExportIfc(doc, outFolder, views[0], (atlasName ?? SafeName(BaseName(file))) + ".ifc", kind == ExportKind.Ifc4);
         }
 
         private static List<View3D> FindViews(Document doc, ViewMode mode)
@@ -132,7 +171,7 @@ namespace Cloven.Revit
             return views.Where(v => v.Name.IndexOf("navis", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
         }
 
-        private static List<ExportResult> ExportNwc(Document doc, string file, string outFolder, List<View3D> views)
+        private static List<ExportResult> ExportNwc(Document doc, string outFolder, List<View3D> views, Func<View3D, string> exportName)
         {
             var results = new List<ExportResult>();
             MethodInfo export = FindExportOverload(doc, typeof(NavisworksExportOptions));
@@ -141,7 +180,7 @@ namespace Cloven.Revit
 
             foreach (View3D view in views)
             {
-                string name = ExportName(file, view, views.Count > 1);
+                string name = exportName(view);
                 var opts = new NavisworksExportOptions();
                 SetEnumProperty(opts, "Coordinates", "Shared");
                 SetProperty(opts, "ExportRoomAsAttribute", true);
@@ -152,32 +191,35 @@ namespace Cloven.Revit
 
                 bool success = WithLinksHidden(doc, view, () => InvokeExport(doc, export, outFolder, name, opts, view));
                 string expected = Path.Combine(outFolder, name + ".nwc");
-                results.Add(new ExportResult(view.Name, success && File.Exists(expected), File.Exists(expected) ? expected : "export chamado"));
+                results.Add(new ExportResult(view.Name, success && File.Exists(expected),
+                    File.Exists(expected) ? expected : "O exportador NWC não gravou o arquivo.", expected));
             }
             return results;
         }
 
-        private static List<ExportResult> ExportDwg(Document doc, string file, string outFolder, List<View3D> views)
+        private static List<ExportResult> ExportDwg(Document doc, string outFolder, List<View3D> views,
+            Func<View3D, string> exportName, bool atlas)
         {
             var results = new List<ExportResult>();
             DWGExportOptions opts = GetDwgOptions(doc);
             opts.FileVersion = ACADVersion.R2013;
             opts.ExportingAreas = false;
             opts.ExportOfSolids = SolidGeometry.ACIS;
+            if (atlas) opts.MergedViews = true;
 
             foreach (View3D view in views)
             {
                 var ids = new List<ElementId> { view.Id };
-                string name = ExportName(file, view, views.Count > 1);
+                string name = exportName(view);
                 bool exported = WithLinksHidden(doc, view, () => doc.Export(outFolder, name, ids, opts));
-                results.Add(new ExportResult(view.Name, exported, exported ? "Exportado" : "falha no Export"));
+                results.Add(new ExportResult(view.Name, exported, exported ? "Exportado" : "falha no Export",
+                    Path.Combine(outFolder, name + ".dwg")));
             }
             return results;
         }
 
-        private static List<ExportResult> ExportIfc(Document doc, string file, string outFolder, View3D view, bool ifc4)
+        private static List<ExportResult> ExportIfc(Document doc, string outFolder, View3D view, string name, bool ifc4)
         {
-            string name = SafeName(BaseName(file)) + ".ifc";
             var opts = new IFCExportOptions();
             opts.FileVersion = (IFCVersion)Enum.Parse(typeof(IFCVersion), ifc4 ? "IFC4" : "IFC2x3");
             opts.FilterViewId = view.Id;
@@ -192,7 +234,8 @@ namespace Cloven.Revit
                 {
                     bool ok = doc.Export(outFolder, name, opts);
                     if (ok) tx.Commit(); else tx.RollBack();
-                    return One(view.Name, ok, ok ? Path.Combine(outFolder, name) : "falha no Export");
+                    string path = Path.Combine(outFolder, name);
+                    return One(view.Name, ok, ok ? path : "falha no Export", path);
                 }
                 catch (Exception ex)
                 {
@@ -370,9 +413,9 @@ namespace Cloven.Revit
             return includeView ? name + "_" + SafeName(view.Name) : name;
         }
 
-        private static List<ExportResult> One(string name, bool success, string message)
+        private static List<ExportResult> One(string name, bool success, string message, string outputPath = null)
         {
-            return new List<ExportResult> { new ExportResult(name, success, message) };
+            return new List<ExportResult> { new ExportResult(name, success, message, outputPath) };
         }
 
         private static string TrimReport(string text)
@@ -386,12 +429,14 @@ namespace Cloven.Revit
         public string Name { get; private set; }
         public bool Success { get; private set; }
         public string Message { get; private set; }
+        public string OutputPath { get; private set; }
 
-        public ExportResult(string name, bool success, string message)
+        public ExportResult(string name, bool success, string message, string outputPath)
         {
             Name = name;
             Success = success;
             Message = message;
+            OutputPath = outputPath;
         }
     }
 }

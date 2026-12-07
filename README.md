@@ -39,23 +39,22 @@ Para outro caminho:
 msbuild src\Cloven.Revit\Cloven.Revit.csproj /p:RevitVersion=2016 /p:RevitInstallDir="D:\Autodesk\Revit 2016"
 ```
 
-## Install
+## Instalação e atualização
 
-```bat
-install-version.bat 2016
-install-version.bat 2018
+```powershell
+.\install-atlas.ps1
 ```
 
-Cada versao precisa do seu build, porque cada Revit carrega a sua propria `RevitAPI.dll`.
+O instalador usa as DLLs de `bin`. Para instalar uma versão específica, execute `.\install-atlas.ps1 -Versoes 2024`. Cada versão do Revit carrega seu próprio build.
 
-Para o Revit 2016, depois de instalar, confirme estes arquivos:
+O manifesto e a DLL ficam em `%APPDATA%` do usuário atual. A instalação e as próximas atualizações dispensam administrador. Se houver um manifesto compartilhado com o mesmo nome, o Revit carrega o manifesto do usuário. [Registro de complementos do Revit](https://help.autodesk.com/cloudhelp/2024/ENU/Revit-API/files/Revit_API_Developers_Guide/Introduction/Add_In_Integration/Revit_API_Revit_API_Developers_Guide_Introduction_Add_In_Integration_Add_in_Registration_html.html)
 
 ```text
 %APPDATA%\Autodesk\Revit\Addins\2016\Cloven.Revit.addin
-%APPDATA%\Autodesk\Revit\Addins\2016\Cloven\Cloven.Revit2016.dll
+%APPDATA%\Autodesk\Revit\Addins\2016\Cloven\AtlasBridge\<revisão>\Cloven.Revit2016.dll
 ```
 
-Ao abrir o Revit 2016, procure a aba `Cloven`. Se a aba customizada falhar no Revit 2016, o painel aparece como `Cloven` dentro da aba `Add-Ins`.
+O instalador guarda uma cópia `.before-atlas` do manifesto existente. Abra ou reinicie o Revit para carregar a atualização e procure a aba `Cloven`.
 
 ## Observacoes de API
 
@@ -67,6 +66,6 @@ O IFC4 usa `Enum.Parse` para evitar referencia direta ao membro no compile. Se u
 
 O Cloven recebe os arquivos novos/desatualizados do ATLAS por named pipe local (`ClovenAtlas-<PID>`), restrito ao usuario atual. O protocolo JSON usa `PING`, `RUN` e `STATUS`; o lote tem identificador unico para evitar duplicacao nos reenvios. A execucao dos mesmos exportadores ocorre por `ExternalEvent`, inclusive sem projeto ativo.
 
-No ATLAS: verificar pastas, clicar em Atualizar e selecionar o Revit. O formato e o destino seguem cada configuracao; IFC usa IFC2x3, NWC/DWG/IFC usam a vista 3D Navisworks. Entradas RVT/RFA sao aceitas; outros formatos, modelos ja abertos e destinos repetidos no lote retornam falha por arquivo. O ATLAS mostra o resultado e salva o log em `%LOCALAPPDATA%\Atlas\logs`.
+No ATLAS, verifique as pastas e selecione **Atualizar no Revit**. Escolha a versão, os modelos novos, desatualizados ou ambos e o comando Cloven. O formato automático usa IFC2x3 ou a vista única para NWC e DWG, conforme o mapeamento. Nos comandos com múltiplas vistas, o arquivo principal usa a vista `Navisworks`, quando presente, e os demais recebem o nome da vista no final.
 
-Depois do build, instale com `powershell -ExecutionPolicy Bypass -File .\install-atlas.ps1`. Por padrao instala 2016, 2018 e 2024; use `-Versoes 2024` para uma versao. O instalador atualiza o manifesto existente, guarda a copia `.before-atlas` e instala em `Cloven\AtlasBridge` para permitir preparar a atualizacao com a DLL antiga em uso. Reinicie o Revit para ativar. Nao executa o instalador da pasta teste nem altera seu complemento.
+O ATLAS mostra o resultado por arquivo e salva o log em `%LOCALAPPDATA%\Atlas\logs`. Os exportadores usam modelos RVT/RFA conforme as limitações de cada formato. Modelos já abertos e destinos repetidos no lote aparecem como falhas no relatório.
