@@ -1,7 +1,31 @@
-# Instala o Cloven com suporte ao ATLAS no AppData do usuario atual.
-param([int[]]$Versoes)
+# Instala o Cloven com todos os comandos e suporte ao ATLAS no AppData do usuario atual.
+param([int[]]$Versoes, [switch]$Compilar)
 $ErrorActionPreference = 'Stop'
 $bin = Join-Path $PSScriptRoot 'bin'
+if ($Compilar) {
+    $autodesk = Join-Path $env:ProgramW6432 'Autodesk'
+    if (!$Versoes) {
+        $Versoes = @(Get-ChildItem -LiteralPath $autodesk -Directory | ForEach-Object {
+            if ($_.Name -match '^Revit (\d{4})$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RevitAPI.dll'))) {
+                [int]$Matches[1]
+            }
+        })
+    }
+    if (!$Versoes) { throw 'Nenhuma versao instalada do Revit com RevitAPI.dll foi encontrada.' }
+    $project = Join-Path $PSScriptRoot 'src\Cloven.Revit\Cloven.Revit.csproj'
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $msbuild = if (Test-Path -LiteralPath $vswhere) {
+        & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+    }
+    if (!$msbuild) { $msbuild = (Get-Command msbuild.exe -ErrorAction Stop).Source }
+    foreach ($year in $Versoes) {
+        $revit = Join-Path $autodesk "Revit $year"
+        if (!(Test-Path -LiteralPath (Join-Path $revit 'RevitAPI.dll'))) { throw "API do Revit $year nao encontrada em $revit." }
+        $intermediate = Join-Path $bin "obj\Revit$year"
+        & $msbuild $project /nologo /v:minimal /p:Configuration=Release /p:Platform=x64 "/p:RevitVersion=$year" "/p:IntermediateOutputPath=$intermediate/"
+        if ($LASTEXITCODE -ne 0) { throw "Falha na compilacao do Revit $year." }
+    }
+}
 if (!$Versoes) {
     $Versoes = @(Get-ChildItem -LiteralPath $bin -Directory -ErrorAction SilentlyContinue | ForEach-Object {
         if ($_.Name -match '^Revit(\d{4})$' -and (Test-Path -LiteralPath (Join-Path $_.FullName "Cloven.$($_.Name).dll"))) {

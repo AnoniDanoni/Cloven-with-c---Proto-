@@ -66,4 +66,43 @@ namespace Cloven.Revit
             return ExportBatch.Run(data.Application.Application, ExportKind.Ifc4, ViewMode.SingleNavisworks);
         }
     }
+
+    [Transaction(TransactionMode.Manual)]
+    public class PurgeUnusedCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData data, ref string message, ElementSet elements)
+        {
+            return PurgeBatch.Run(data.Application.Application);
+        }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public class SetsCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData data, ref string message, ElementSet elements) { return SetManager.Run(); }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public class AnalyzeSetCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData data, ref string message, ElementSet elements) { return SetManager.Analyze(); }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public class CleanNameCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData data, ref string message, ElementSet elements) { return FileManager.CleanNames(); }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public class BackupCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData data, ref string message, ElementSet elements) { return FileManager.Backup(); }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public class TutorialCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData data, ref string message, ElementSet elements) { return FileManager.OpenTutorial(); }
+    }
 }

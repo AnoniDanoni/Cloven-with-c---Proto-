@@ -58,16 +58,14 @@
     <Compile Include="AtlasBridge.cs" />
     <Compile Include="Commands.cs" />
     <Compile Include="ExportBatch.cs" />
+    <Compile Include="CloverDialogs.cs" />
+    <Compile Include="SetManager.cs" />
+    <Compile Include="FileManager.cs" />
+    <Compile Include="PurgeBatch.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="Resources\nwc.png">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Resources\dwg.png">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Resources\ifc.png">
+    <Content Include="Resources\*.*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
